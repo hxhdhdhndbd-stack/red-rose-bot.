@@ -31,8 +31,25 @@ const messageCounts = new Map();
 const warnCounts = new Map();
 const strikeCounts = new Map();
 
+// رتب داخلية لكل مجموعة: chatId -> Map(userId -> 'مالك' | 'مشرف' | 'مدير' | 'مميز' | 'عضو')
+const customRoles = new Map();
+
+const RANK_LEVEL = {
+  عضو: 1,
+  مميز: 2,
+  مدير: 3,
+  مشرف: 4,
+  مالك: 5,
+  مطور: 6,
+};
+
 function isBotDeveloper(userId) {
   return Boolean(ownerId && Number(userId) === ownerId);
+}
+
+function getChatRoleMap(chatId) {
+  if (!customRoles.has(chatId)) customRoles.set(chatId, new Map());
+  return customRoles.get(chatId);
 }
 
 function getChatMuteSet(chatId) {
@@ -68,6 +85,68 @@ function getNextNameReply() {
   return reply;
 }
 
+async function getTelegramMemberStatus(ctx, chatId, userId) {
+  if (!chatId) return null;
+  try {
+    const member = await ctx.telegram.getChatMember(chatId, userId);
+    return member ? member.status : null;
+  } catch {
+    return null;
+  }
+}
+
+// تحديد الرتبة الدقيقة للشخص داخل المجموعة
+async function resolveUserRank(ctx, userId) {
+  if (isBotDeveloper(userId)) return 'مطور';
+
+  const chatId = ctx.chat && ctx.chat.id;
+  const isGroup = ctx.chat && (ctx.chat.type === 'group' || ctx.chat.type === 'supergroup');
+  if (!isGroup || !chatId) return 'عضو';
+
+  const tgStatus = await getTelegramMemberStatus(ctx, chatId, userId);
+  if (tgStatus === 'creator') return 'مالك';
+  if (tgStatus === 'administrator') return 'مشرف';
+
+  const assigned = getChatRoleMap(chatId).get(userId);
+  if (assigned && RANK_LEVEL[assigned]) return assigned;
+
+  return 'عضو';
+}
+
+function formatRankLabelForCard(rankKey) {
+  switch (rankKey) {
+    case 'مطور':
+      return 'مطور البوت';
+    case 'مالك':
+      return 'المالك';
+    case 'مشرف':
+      return 'مشرف';
+    case 'مدير':
+      return 'مدير';
+    case 'مميز':
+      return 'عضو مميز';
+    default:
+      return 'العضو';
+  }
+}
+
+function formatRankLabelForMute(rankKey) {
+  switch (rankKey) {
+    case 'مطور':
+      return 'مطور البوت';
+    case 'مالك':
+      return 'المالك';
+    case 'مشرف':
+      return 'المشرف';
+    case 'مدير':
+      return 'المدير';
+    case 'مميز':
+      return 'العضو المميز';
+    default:
+      return 'العضو';
+  }
+}
+
 async function isBotAdmin(ctx, chatId) {
   try {
     const botInfo = await ctx.telegram.getMe();
@@ -92,21 +171,6 @@ function buildActivationMessage({ auto, actorName, adminsCount, chatTitle }) {
   return `${head}\n• بواسطة ↤︎ ${actorName}\n• عدد الادمنيه ↤︎ ${adminsCount}\n-\n(${chatTitle})`;
 }
 
-async function getUserRankSta(ctx, userId) {
-  if (isBotDeveloper(userId)) return 'مطور البوت';
-  if (!ctx.chat || (ctx.chat.type !== 'group' && ctx.chat.type !== 'supergroup')) {
-    return 'العضو';
-  }
-  try {
-    const member = await ctx.telegram.getChatMember(ctx.chat.id, userId);
-    if (member.status === 'creator') return 'المالك';
-    if (member.status === 'administrator') return 'مشرف';
-    return 'العضو';
-  } catch {
-    return 'العضو';
-  }
-}
-
 async function getUserTitleTit(ctx, userId) {
   if (!ctx.chat || (ctx.chat.type !== 'group' && ctx.chat.type !== 'supergroup')) {
     return 'لا يوجد';
@@ -122,24 +186,6 @@ async function getUserTitleTit(ctx, userId) {
   }
 }
 
-async function isChatAdminOnly(ctx, userId) {
-  if (!ctx.chat || (ctx.chat.type !== 'group' && ctx.chat.type !== 'supergroup')) {
-    return false;
-  }
-  try {
-    const member = await ctx.telegram.getChatMember(ctx.chat.id, userId);
-    return ['creator', 'administrator'].includes(member.status);
-  } catch {
-    return false;
-  }
-}
-
-// متاح للمشرف، المدير/المالك، ومطور البوت
-async function isAdminOrOwner(ctx, userId) {
-  if (isBotDeveloper(userId)) return true;
-  return isChatAdminOnly(ctx, userId);
-}
-
 async function getUserBioText(ctx, userId) {
   try {
     const info = await ctx.telegram.getChat(userId);
@@ -153,7 +199,8 @@ async function sendUserIdCard(ctx, targetUser) {
     [targetUser.first_name, targetUser.last_name].filter(Boolean).join(' ') || 'بدون اسم';
   const usernameText = targetUser.username ? `@${targetUser.username}` : 'لا يوجد';
   const msgCount = getUserMessageCount(ctx.chat && ctx.chat.id, targetUser.id);
-  const staValue = await getUserRankSta(ctx, targetUser.id);
+  const rankKey = await resolveUserRank(ctx, targetUser.id);
+  const staValue = formatRankLabelForCard(rankKey);
   const titValue = await getUserTitleTit(ctx, targetUser.id);
   const bioText = await getUserBioText(ctx, targetUser.id);
 
@@ -181,25 +228,63 @@ async function sendUserIdCard(ctx, targetUser) {
   await ctx.reply(caption, { reply_to_message_id: ctx.message.message_id });
 }
 
+// التحقق من صلاحية تنفيذ الأوامر الإدارية حسب الرتبة
+async function canActorActOnTarget(ctx, actorId, targetId, actionName) {
+  if (Number(actorId) === Number(targetId)) {
+    await ctx.reply(`ما تكدر تطبق (${actionName}) على نفسك.`, {
+      reply_to_message_id: ctx.message.message_id,
+    });
+    return false;
+  }
+
+  const actorRank = await resolveUserRank(ctx, actorId);
+  const targetRank = await resolveUserRank(ctx, targetId);
+
+  // العضو المميز والعضو العادي بدون أي صلاحيات في البوت
+  if (RANK_LEVEL[actorRank] < RANK_LEVEL['مدير']) {
+    await ctx.reply('هذا الأمر متاح للإدارة فقط (المدير، المشرف، المالك، مطور البوت).', {
+      reply_to_message_id: ctx.message.message_id,
+    });
+    return false;
+  }
+
+  // المالك والمطور لا يمكن كتمهما أو طردهما أو إنذارهما أو تحذيرهما أبداً
+  if (targetRank === 'مطور' || targetRank === 'مالك') {
+    await ctx.reply(`لا يمكن ${actionName} المالك أو مطور البوت.`, {
+      reply_to_message_id: ctx.message.message_id,
+    });
+    return false;
+  }
+
+  // المدير يكتم/يطرد/ينذر/يحذر فقط العضو المميز والعضو العادي
+  if (actorRank === 'مدير') {
+    if (RANK_LEVEL[targetRank] >= RANK_LEVEL['مدير']) {
+      await ctx.reply(`المدير يقدر يطبق (${actionName}) على العضو المميز والعضو فقط.`, {
+        reply_to_message_id: ctx.message.message_id,
+      });
+      return false;
+    }
+    return true;
+  }
+
+  // المشرف يكتم/يطرد/ينذر/يحذر المدير والعضو المميز والعضو (وليس مشرفاً مثله ولا المالك ولا المطور)
+  if (actorRank === 'مشرف') {
+    if (RANK_LEVEL[targetRank] >= RANK_LEVEL['مشرف']) {
+      await ctx.reply(`المشرف يقدر يطبق (${actionName}) على المدير والعضو المميز والعضو فقط.`, {
+        reply_to_message_id: ctx.message.message_id,
+      });
+      return false;
+    }
+    return true;
+  }
+
+  // المالك ومطور البوت يطبقان على الكل (أدنى من رتبتهما)
+  return RANK_LEVEL[actorRank] > RANK_LEVEL[targetRank];
+}
+
 async function kickUserFromChat(ctx, chatId, targetId) {
   await ctx.telegram.banChatMember(chatId, targetId);
   await ctx.telegram.unbanChatMember(chatId, targetId, { only_if_banned: true });
-}
-
-async function canModerateTarget(ctx, actorId, targetId) {
-  if (Number(targetId) === Number(actorId)) {
-    await ctx.reply('ما تكدر تطبق هذا الأمر على نفسك.', {
-      reply_to_message_id: ctx.message.message_id,
-    });
-    return false;
-  }
-  if (isBotDeveloper(targetId)) {
-    await ctx.reply('لا يمكن تطبيق هذا الأمر على مطور البوت.', {
-      reply_to_message_id: ctx.message.message_id,
-    });
-    return false;
-  }
-  return true;
 }
 
 async function applyStrike(ctx, chatId, targetUser, sourceLabel) {
@@ -285,6 +370,67 @@ bot.on('message', async (ctx, next) => {
 
   if (isGroup) incrementUserMessages(chat.id, from.id);
 
+  // إدارة الرتب الداخلية (مدير / مميز) بالرد على رسالة العضو
+  if (
+    isGroup &&
+    ['رفع مدير', 'تنزيل مدير', 'رفع مميز', 'تنزيل مميز'].includes(text)
+  ) {
+    const actorRank = await resolveUserRank(ctx, from.id);
+    if (RANK_LEVEL[actorRank] < RANK_LEVEL['مشرف']) {
+      await ctx.reply('هذا الأمر متاح للمشرف والمالك ومطور البوت فقط.', {
+        reply_to_message_id: ctx.message.message_id,
+      });
+      return;
+    }
+
+    const replyMsg = ctx.message.reply_to_message;
+    if (!replyMsg || !replyMsg.from) {
+      await ctx.reply(`يرجى الرد على رسالة العضو ثم كتابة: ${text}`, {
+        reply_to_message_id: ctx.message.message_id,
+      });
+      return;
+    }
+
+    const targetUser = replyMsg.from;
+    const targetRank = await resolveUserRank(ctx, targetUser.id);
+    if (targetRank === 'مطور' || targetRank === 'مالك' || targetRank === 'مشرف') {
+      await ctx.reply('لا يمكن تغيير رتبة المطور أو المالك أو المشرف بأوامر الرتب الداخلية.', {
+        reply_to_message_id: ctx.message.message_id,
+      });
+      return;
+    }
+
+    const roleMap = getChatRoleMap(chat.id);
+    const targetName = formatUserDisplayName(targetUser);
+
+    if (text === 'رفع مدير') {
+      roleMap.set(targetUser.id, 'مدير');
+      await ctx.reply(`تم رفع (${targetName}) إلى رتبة: مدير.`, {
+        reply_to_message_id: ctx.message.message_id,
+      });
+    } else if (text === 'تنزيل مدير') {
+      roleMap.set(targetUser.id, 'عضو');
+      await ctx.reply(`تم تنزيل (${targetName}) من رتبة مدير إلى: عضو.`, {
+        reply_to_message_id: ctx.message.message_id,
+      });
+    } else if (text === 'رفع مميز') {
+      if (roleMap.get(targetUser.id) !== 'مدير') {
+        roleMap.set(targetUser.id, 'مميز');
+      }
+      await ctx.reply(`تم رفع (${targetName}) إلى رتبة: عضو مميز.`, {
+        reply_to_message_id: ctx.message.message_id,
+      });
+    } else if (text === 'تنزيل مميز') {
+      if (roleMap.get(targetUser.id) === 'مميز') {
+        roleMap.delete(targetUser.id);
+      }
+      await ctx.reply(`تم تنزيل (${targetName}) من رتبة عضو مميز إلى: عضو.`, {
+        reply_to_message_id: ctx.message.message_id,
+      });
+    }
+    return;
+  }
+
   if (awaitingNewBotName.has(from.id) && isBotDeveloper(from.id) && text) {
     if (text === 'إلغاء' || text === 'الغاء') {
       awaitingNewBotName.delete(from.id);
@@ -354,13 +500,6 @@ bot.on('message', async (ctx, next) => {
   }
 
   if (isGroup && text === 'طرد') {
-    const allowed = await isAdminOrOwner(ctx, from.id);
-    if (!allowed) {
-      await ctx.reply('هذا الأمر متاح للمشرف والمدير والمالك ومطور البوت فقط.', {
-        reply_to_message_id: ctx.message.message_id,
-      });
-      return;
-    }
     const replyMsg = ctx.message.reply_to_message;
     if (!replyMsg || !replyMsg.from) {
       await ctx.reply('يرجى الرد على رسالة العضو المطلوب طرده ثم كتابة: طرد', {
@@ -369,7 +508,7 @@ bot.on('message', async (ctx, next) => {
       return;
     }
     const targetUser = replyMsg.from;
-    if (!(await canModerateTarget(ctx, from.id, targetUser.id))) return;
+    if (!(await canActorActOnTarget(ctx, from.id, targetUser.id, 'طرد'))) return;
 
     try {
       await kickUserFromChat(ctx, chat.id, targetUser.id);
@@ -386,13 +525,6 @@ bot.on('message', async (ctx, next) => {
   }
 
   if (isGroup && (text === 'إنذار' || text === 'انذار')) {
-    const allowed = await isAdminOrOwner(ctx, from.id);
-    if (!allowed) {
-      await ctx.reply('هذا الأمر متاح للمشرف والمدير والمالك ومطور البوت فقط.', {
-        reply_to_message_id: ctx.message.message_id,
-      });
-      return;
-    }
     const replyMsg = ctx.message.reply_to_message;
     if (!replyMsg || !replyMsg.from) {
       await ctx.reply('يرجى الرد على رسالة العضو ثم كتابة: إنذار', {
@@ -401,20 +533,13 @@ bot.on('message', async (ctx, next) => {
       return;
     }
     const targetUser = replyMsg.from;
-    if (!(await canModerateTarget(ctx, from.id, targetUser.id))) return;
+    if (!(await canActorActOnTarget(ctx, from.id, targetUser.id, 'إنذار'))) return;
 
     await applyStrike(ctx, chat.id, targetUser, 'مباشر');
     return;
   }
 
   if (isGroup && text === 'تحذير') {
-    const allowed = await isAdminOrOwner(ctx, from.id);
-    if (!allowed) {
-      await ctx.reply('هذا الأمر متاح للمشرف والمدير والمالك ومطور البوت فقط.', {
-        reply_to_message_id: ctx.message.message_id,
-      });
-      return;
-    }
     const replyMsg = ctx.message.reply_to_message;
     if (!replyMsg || !replyMsg.from) {
       await ctx.reply('يرجى الرد على رسالة العضو ثم كتابة: تحذير', {
@@ -423,7 +548,7 @@ bot.on('message', async (ctx, next) => {
       return;
     }
     const targetUser = replyMsg.from;
-    if (!(await canModerateTarget(ctx, from.id, targetUser.id))) return;
+    if (!(await canActorActOnTarget(ctx, from.id, targetUser.id, 'تحذير'))) return;
 
     const warnKey = `${chat.id}:${targetUser.id}`;
     const nextWarns = (warnCounts.get(warnKey) || 0) + 1;
@@ -447,13 +572,6 @@ bot.on('message', async (ctx, next) => {
   }
 
   if (isGroup && text === 'كتم') {
-    const allowed = await isAdminOrOwner(ctx, from.id);
-    if (!allowed) {
-      await ctx.reply('هذا الأمر متاح للمشرف والمدير والمالك ومطور البوت فقط.', {
-        reply_to_message_id: ctx.message.message_id,
-      });
-      return;
-    }
     const replyMsg = ctx.message.reply_to_message;
     if (!replyMsg || !replyMsg.from) {
       await ctx.reply('يرجى الرد على رسالة العضو المطلوب كتمه ثم كتابة: كتم', {
@@ -464,9 +582,10 @@ bot.on('message', async (ctx, next) => {
     const targetUser = replyMsg.from;
     const targetId = targetUser.id;
     const targetName = targetUser.first_name || 'المستخدم';
-    const targetRole = await getUserRankSta(ctx, targetId);
+    const targetRankKey = await resolveUserRank(ctx, targetId);
+    const targetRoleLabel = formatRankLabelForMute(targetRankKey);
 
-    if (!(await canModerateTarget(ctx, from.id, targetId))) return;
+    if (!(await canActorActOnTarget(ctx, from.id, targetId, 'كتم'))) return;
 
     getChatMuteSet(chat.id).add(targetId);
     const farFutureUnix = Math.floor(Date.now() / 1000) + 366 * 24 * 60 * 60;
@@ -488,18 +607,16 @@ bot.on('message', async (ctx, next) => {
       });
     } catch {}
 
-    await ctx.reply(`تم كتم ${targetRole} وحسابه: ${targetName}`, {
+    await ctx.reply(`تم كتم ${targetRoleLabel} وحسابه: ${targetName}`, {
       reply_to_message_id: ctx.message.message_id,
     });
     return;
   }
 
   if (isGroup && (text === 'إلغاء الكتم' || text === 'الغاء الكتم')) {
-    const allowed = await isAdminOrOwner(ctx, from.id);
-    if (!allowed) {
-      await ctx.reply('هذا الأمر متاح للمشرف والمدير والمالك ومطور البوت فقط.', {
-        reply_to_message_id: ctx.message.message_id,
-      });
+    const actorRank = await resolveUserRank(ctx, from.id);
+    if (RANK_LEVEL[actorRank] < RANK_LEVEL['مدير']) {
+      await ctx.reply('هذا الأمر متاح للإدارة فقط.', { reply_to_message_id: ctx.message.message_id });
       return;
     }
     const replyMsg = ctx.message.reply_to_message;
@@ -518,53 +635,4 @@ bot.on('message', async (ctx, next) => {
           can_send_messages: true,
           can_send_audios: true,
           can_send_documents: true,
-          can_send_photos: true,
-          can_send_videos: true,
-          can_send_video_notes: true,
-          can_send_voice_notes: true,
-          can_send_polls: true,
-          can_send_other_messages: true,
-          can_add_web_page_previews: true,
-        },
-      });
-    } catch {}
-
-    await ctx.reply(`تم إلغاء الكتم عن ${targetName}.`, {
-      reply_to_message_id: ctx.message.message_id,
-    });
-    return;
-  }
-
-  const entities = [...(ctx.message.entities || []), ...(ctx.message.caption_entities || [])];
-  const hasLinkEntity = entities.some((e) => e.type === 'url' || e.type === 'text_link');
-  const hasPlainUrl = /(https?:\/\/|t\.me\/|www\.)\S+/i.test(text || ctx.message.caption || '');
-
-  if (isGroup && (hasLinkEntity || hasPlainUrl)) {
-    const exempt = await isAdminOrOwner(ctx, from.id);
-    if (!exempt) {
-      try {
-        await ctx.deleteMessage(ctx.message.message_id);
-      } catch {}
-      await ctx.reply(
-        `عذراً ${from.first_name || 'عزيزي'}، يُمنع إرسال الروابط في المجموعة.`,
-        { reply_to_message_id: ctx.message.message_id }
-      );
-    }
-    return;
-  }
-
-  if (text && botCallName && text === botCallName) {
-    await ctx.reply(getNextNameReply(), { reply_to_message_id: ctx.message.message_id });
-    return;
-  }
-
-  return next();
-});
-
-bot.launch({ allowedUpdates: ['message', 'my_chat_member'] }).then(() => {
-  console.log('Red Rose bot is running...');
-});
-
-process.once('SIGINT', () => bot.stop('SIGINT'));
-process.once('SIGTERM', () => bot.stop('SIGTERM'));
-                                         
+     
