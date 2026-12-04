@@ -22,7 +22,7 @@ http
 
 const bot = new Telegraf(token);
 
-// اسم البوت الافتراضي وقائمة الردود المتناوبة عند نداء الاسم
+// اسم النداء للبوت والردود المتناوبة
 let botCallName = 'وردة';
 const nameCallReplies = [
   'نعم؟',
@@ -33,22 +33,22 @@ const nameCallReplies = [
 ];
 let nameCallReplyIndex = 0;
 
-// حالة انتظار الاسم الجديد من المطور: userId -> boolean
+// حالة انتظار الاسم الجديد من المطور
 const awaitingNewBotName = new Set();
 
-// المجموعات المفعّلة: chatId -> boolean
+// المجموعات المفعّلة
 const activatedChats = new Set();
 
-// تخزين المكتومين بشكل مستمر: chatId -> Set(userId)
+// المكتومون بشكل مستمر: chatId -> Set(userId)
 const mutedUsers = new Map();
 
-// تخزين عدد رسائل كل عضو في كل مجموعة: `${chatId}:${userId}` -> number
+// عداد الرسائل: `${chatId}:${userId}` -> number
 const messageCounts = new Map();
 
-// تخزين التحذيرات (0..2 تتحول عند الـ 3 إلى إنذار): `${chatId}:${userId}` -> number
+// عداد التحذيرات (0..2 وعند الـ 3 يتحول إلى إنذار): `${chatId}:${userId}` -> number
 const warnCounts = new Map();
 
-// تخزين الإنذارات (0..2 وعند الـ 3 يُطرد العضو): `${chatId}:${userId}` -> number
+// عداد الإنذارات (0..2 وعند الـ 3 يُطرد العضو): `${chatId}:${userId}` -> number
 const strikeCounts = new Map();
 
 function getChatMuteSet(chatId) {
@@ -217,7 +217,6 @@ async function sendUserIdCard(ctx, targetUser) {
 
 async function kickUserFromChat(ctx, chatId, targetId) {
   await ctx.telegram.banChatMember(chatId, targetId);
-  // فك الحظر الفوري ليتمكن من العودة بدعوة جديدة إن أرادت الإدارة، مع إخراجه الآن
   await ctx.telegram.unbanChatMember(chatId, targetId, { only_if_banned: true });
 }
 
@@ -561,7 +560,7 @@ bot.on('message', async (ctx, next) => {
     const targetUser = replyMsg.from;
     const targetId = targetUser.id;
     const targetName = targetUser.first_name || 'المستخدم';
-    const targetRole = await getMemberRoleLabel(ctx, targetId);
+    const targetRole = await getUserRankSta(ctx, targetId);
 
     if (isBotDeveloper(targetId)) {
       await ctx.reply('لا يمكن كتم مطور البوت.', {
@@ -670,4 +669,8 @@ bot.on('message', async (ctx, next) => {
       try {
         await ctx.deleteMessage(ctx.message.message_id);
       } catch {
-        // تأكد من تفعيل صلاحية حذف
+        // تأكد من تفعيل صلاحية حذف الرسائل للبوت
+      }
+      await ctx.reply(
+        `عذراً ${from.first_name || 'عزيزي'}، يُمنع إرسال الروابط في المجموعة.`,
+        { reply_to_message_id: ctx.message.message_i
