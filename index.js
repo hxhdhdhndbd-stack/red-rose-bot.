@@ -10,25 +10,18 @@ if (!token) {
 
 const bot = new Telegraf(token);
 
-// تخزين المكتومين مؤقتاً: chatId -> Map(userId -> untilTimestampMs)
+// تخزين المكتومين بشكل مستمر: chatId -> Set(userId)
 const mutedUsers = new Map();
 
-function getChatMuteMap(chatId) {
+function getChatMuteSet(chatId) {
   if (!mutedUsers.has(chatId)) {
-    mutedUsers.set(chatId, new Map());
+    mutedUsers.set(chatId, new Set());
   }
   return mutedUsers.get(chatId);
 }
 
 function isUserMuted(chatId, userId) {
-  const map = getChatMuteMap(chatId);
-  const until = map.get(userId);
-  if (!until) return false;
-  if (Date.now() >= until) {
-    map.delete(userId);
-    return false;
-  }
-  return true;
+  return getChatMuteSet(chatId).has(userId);
 }
 
 async function getMemberRoleLabel(ctx, userId) {
@@ -103,9 +96,10 @@ bot.start(async (ctx) => {
   await ctx.reply(
     'أهلاً بك في بوت الحماية Red Rose الخاص بمجتمع Silver Palace | ArabVerse.\n\n' +
       'الأوامر المتاحة:\n' +
-      '• ايدي — عرض صورة ومعلومات الحساب (أو الشخص المردود عليه)\n' +
-      '• كتم — كتم العضو بالرد على رسالته (افتراضياً 10 دقائق، أو اكتب: كتم 30)\n' +
-      '• فك الكتم — إزالة الكتم بالرد على رسالة العضو\n' +
+      '• ايدي — عرض معلوماتك وصورتك\n' +
+      '• معلوماته — بالرد على رسالة شخص لعرض معلوماته وصورته\n' +
+      '• كتم — بالرد على رسالة العضو لكتمه حتى كتابة: إلغاء الكتم\n' +
+      '• إلغاء الكتم — بالرد على رسالة العضو لرفع الكتم عنه\n' +
       '• رسائل العضو المكتوم تُحذف تلقائياً.'
   );
 });
@@ -118,18 +112,27 @@ bot.on('message', async (ctx, next) => {
   const isGroup = chat.type === 'group' || chat.type === 'supergroup';
   const text = ctx.message.text ? ctx.message.text.trim() : '';
 
-  // 1) أمر "ايدي" لعرض صورة ومعلومات الحساب
+  // 1) أمر "ايدي" يطلع معلومات الشخص الذي كتب الأمر
   if (text === 'ايدي') {
-    const replyTarget =
-      ctx.message.reply_to_message && ctx.message.reply_to_message.from
-        ? ctx.message.reply_to_message.from
-        : from;
-    await sendUserIdCard(ctx, replyTarget);
+    await sendUserIdCard(ctx, from);
     return;
   }
 
-  // 2) أمر "كتم" أو "كتم <دقائق>" بالرد على رسالة
-  if (isGroup && /^كتم(\s+\d+)?$/u.test(text)) {
+  // 2) أمر "معلوماته" بالرد على رسالة شخص يطلع معلومات الشخص المردود عليه
+  if (text === 'معلوماته') {
+    const replyMsg = ctx.message.reply_to_message;
+    if (!replyMsg || !replyMsg.from) {
+      await ctx.reply('يرجى الرد على رسالة الشخص ثم كتابة: معلوماته', {
+        reply_to_message_id: ctx.message.message_id,
+      });
+      return;
+    }
+    await sendUserIdCard(ctx, replyMsg.from);
+    return;
+  }
+
+  // 3) أمر "كتم" بالرد على رسالة (مستمر حتى كتابة "إلغاء الكتم")
+  if (isGroup && text === 'كتم') {
     const allowed = await isAdminOrOwner(ctx, from.id);
     if (!allowed) {
       await ctx.reply('هذا الأمر متاح للإدارة فقط.', {
@@ -146,8 +149,10 @@ bot.on('message', async (ctx, next) => {
       return;
     }
 
-    const targetId = replyMsg.from.id;
-    const targetName = replyMsg.from.first_name || 'المستخدم';
+    const targetUser = replyMsg.from;
+    const targetId = targetUser.id;
+    const targetName = targetUser.first_name || 'المستخدم';
+    const targetRole = await getMemberRoleLabel(ctx, targetId);
 
     if (ownerId && targetId === ownerId) {
       await ctx.reply('لا يمكن كتم مالك البوت.', {
@@ -164,15 +169,12 @@ bot.on('message', async (ctx, next) => {
       return;
     }
 
-    const match = text.match(/^كتم(?:\s+(\d+))?$/u);
-    const minutes = match && match[1] ? Math.max(1, parseInt(match[1], 10)) : 10;
-    const untilMs = Date.now() + minutes * 60 * 1000;
+    getChatMuteSet(chat.id).add(targetId);
 
-    getChatMuteMap(chat.id).set(targetId, untilMs);
-
+    const farFutureUnix = Math.floor(Date.now() / 1000) + 366 * 24 * 60 * 60;
     try {
       await ctx.telegram.restrictChatMember(chat.id, targetId, {
-        until_date: Math.floor(untilMs / 1000),
+        until_date: farFutureUnix,
         permissions: {
           can_send_messages: false,
           can_send_audios: false,
@@ -190,14 +192,14 @@ bot.on('message', async (ctx, next) => {
       // يعتمد البوت أيضاً على الحذف الفوري لرسائل المكتوم
     }
 
-    await ctx.reply(`تم كتم ${targetName} لمدة ${minutes} دقيقة، وسيتم حذف رسائله تلقائياً.`, {
+    await ctx.reply(`تم كتم ${targetRole} وحسابه: ${targetName}`, {
       reply_to_message_id: ctx.message.message_id,
     });
     return;
   }
 
-  // 3) أمر "فك الكتم" بالرد على رسالة
-  if (isGroup && text === 'فك الكتم') {
+  // 4) أمر "إلغاء الكتم" بالرد على رسالة
+  if (isGroup && (text === 'إلغاء الكتم' || text === 'الغاء الكتم')) {
     const allowed = await isAdminOrOwner(ctx, from.id);
     if (!allowed) {
       await ctx.reply('هذا الأمر متاح للإدارة فقط.', {
@@ -208,7 +210,7 @@ bot.on('message', async (ctx, next) => {
 
     const replyMsg = ctx.message.reply_to_message;
     if (!replyMsg || !replyMsg.from) {
-      await ctx.reply('يرجى الرد على رسالة العضو ثم كتابة: فك الكتم', {
+      await ctx.reply('يرجى الرد على رسالة العضو ثم كتابة: إلغاء الكتم', {
         reply_to_message_id: ctx.message.message_id,
       });
       return;
@@ -216,7 +218,7 @@ bot.on('message', async (ctx, next) => {
 
     const targetId = replyMsg.from.id;
     const targetName = replyMsg.from.first_name || 'المستخدم';
-    getChatMuteMap(chat.id).delete(targetId);
+    getChatMuteSet(chat.id).delete(targetId);
 
     try {
       await ctx.telegram.restrictChatMember(chat.id, targetId, {
@@ -237,13 +239,13 @@ bot.on('message', async (ctx, next) => {
       // تجاهل إذا لم يكن مقيداً على مستوى تليجرام
     }
 
-    await ctx.reply(`تم فك الكتم عن ${targetName}.`, {
+    await ctx.reply(`تم إلغاء الكتم عن ${targetName}.`, {
       reply_to_message_id: ctx.message.message_id,
     });
     return;
   }
 
-  // 4) حذف أي رسالة يرسلها مستخدم مكتوم فوراً
+  // 5) حذف أي رسالة يرسلها مستخدم مكتوم فوراً
   if (isGroup && isUserMuted(chat.id, from.id)) {
     try {
       await ctx.deleteMessage(ctx.message.message_id);
@@ -253,7 +255,7 @@ bot.on('message', async (ctx, next) => {
     return;
   }
 
-  // 5) حماية الروابط للأعضاء العاديين
+  // 6) حماية الروابط للأعضاء العاديين
   const entities = [
     ...(ctx.message.entities || []),
     ...(ctx.message.caption_entities || []),
@@ -288,4 +290,3 @@ bot.launch().then(() => {
 
 process.once('SIGINT', () => bot.stop('SIGINT'));
 process.once('SIGTERM', () => bot.stop('SIGTERM'));
-                      
