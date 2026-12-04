@@ -6,16 +6,14 @@ const ownerId = Number(process.env.OWNER_ID || 0);
 const port = Number(process.env.PORT || 3000);
 
 if (!token) {
-  console.error('BOT_TOKEN is missing!');
+  console.error('ERROR_MISSING_BOT_TOKEN');
   process.exit(1);
 }
 
 process.on('uncaughtException', (err) => {
-  console.error('UNCAUGHT_EXCEPTION:', err && err.stack ? err.stack : err);
-});
-
-process.on('unhandledRejection', (reason) => {
-  console.error('UNHANDLED_REJECTION:', reason);
+  const lines = String(err && err.stack ? err.stack : err).split('\n').slice(0, 4).join(' | ');
+  console.error('FATAL_ERR:', lines);
+  process.exit(1);
 });
 
 http
@@ -350,28 +348,11 @@ bot.on('message', async (ctx, next) => {
 
   if (isGroup) incrementUserMessages(chat.id, from.id);
 
-  // أمر "رتبتي" يرد على الكاتب باسم رتبته
   if (isGroup && text === 'رتبتي') {
     const myRank = await getUserRank(ctx, from.id);
     await ctx.reply(`رتبتك: ${formatRankArabic(myRank)}`, {
       reply_to_message_id: ctx.message.message_id,
     });
-    return;
-  }
-
-  if (isGroup && text === 'رتبته') {
-    const replyMsg = ctx.message.reply_to_message;
-    if (!replyMsg || !replyMsg.from) {
-      await ctx.reply('يرجى الرد على رسالة الشخص ثم كتابة: رتبته', {
-        reply_to_message_id: ctx.message.message_id,
-      });
-      return;
-    }
-    const targetRank = await getUserRank(ctx, replyMsg.from.id);
-    await ctx.reply(
-      `رتبة (${formatUserDisplayName(replyMsg.from)}): ${formatRankArabic(targetRank)}`,
-      { reply_to_message_id: ctx.message.message_id }
-    );
     return;
   }
 
@@ -638,4 +619,23 @@ bot.on('message', async (ctx, next) => {
     if (!(await canExecuteModAction(ctx, from.id, targetId, 'كتم'))) return;
 
     getChatMuteSet(chat.id).add(targetId);
-    const farFutureUnix = Math.floor(Date.now() / 1000) + 366 * 24
+    const farFutureUnix = Math.floor(Date.now() / 1000) + 366 * 24 * 60 * 60;
+    try {
+      await ctx.telegram.restrictChatMember(chat.id, targetId, {
+        until_date: farFutureUnix,
+        permissions: {
+          can_send_messages: false,
+          can_send_audios: false,
+          can_send_documents: false,
+          can_send_photos: false,
+          can_send_videos: false,
+          can_send_video_notes: false,
+          can_send_voice_notes: false,
+          can_send_polls: false,
+          can_send_other_messages: false,
+          can_add_web_page_previews: false,
+        },
+      });
+    } catch {}
+
+    await ctx.reply(`تم كتم ${targetRoleAra
