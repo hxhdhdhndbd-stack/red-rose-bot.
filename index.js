@@ -282,6 +282,18 @@ bot.on('message', async (ctx, next) => {
     return;
   }
 
+  if (isGrp && (text === 'مسح الإنذارات' || text === 'مسح الانذارات')) {
+    const rep = ctx.message.reply_to_message;
+    if (!rep || !rep.from) {
+      await ctx.reply('يرجى الرد على رسالة العضو ثم كتابة: مسح الإنذارات', { reply_to_message_id: ctx.message.message_id });
+      return;
+    }
+    if (!(await canAct(ctx, from.id, rep.from.id, 'مسح الإنذارات'))) return;
+    strikeCounts.set(`${chat.id}:${rep.from.id}`, 0);
+    await ctx.reply(`تم مسح إنذارات (${dispName(rep.from)}) بنجاح.`, { reply_to_message_id: ctx.message.message_id });
+    return;
+  }
+
   if (isGrp && text === 'تحذير') {
     const rep = ctx.message.reply_to_message;
     if (!rep || !rep.from) { await ctx.reply('يرجى الرد على رسالة العضو ثم كتابة: تحذير', { reply_to_message_id: ctx.message.message_id }); return; }
@@ -299,6 +311,18 @@ bot.on('message', async (ctx, next) => {
     return;
   }
 
+  if (isGrp && text === 'مسح التحذيرات') {
+    const rep = ctx.message.reply_to_message;
+    if (!rep || !rep.from) {
+      await ctx.reply('يرجى الرد على رسالة العضو ثم كتابة: مسح التحذيرات', { reply_to_message_id: ctx.message.message_id });
+      return;
+    }
+    if (!(await canAct(ctx, from.id, rep.from.id, 'مسح التحذيرات'))) return;
+    warnCounts.set(`${chat.id}:${rep.from.id}`, 0);
+    await ctx.reply(`تم مسح تحذيرات (${dispName(rep.from)}) بنجاح.`, { reply_to_message_id: ctx.message.message_id });
+    return;
+  }
+
   if (isGrp && text === 'كتم') {
     const rep = ctx.message.reply_to_message;
     if (!rep || !rep.from) { await ctx.reply('يرجى الرد على رسالة العضو المطلوب كتمه ثم كتابة: كتم', { reply_to_message_id: ctx.message.message_id }); return; }
@@ -309,47 +333,5 @@ bot.on('message', async (ctx, next) => {
     try {
       await ctx.telegram.restrictChatMember(chat.id, rep.from.id, {
         until_date: until,
-        permissions: { can_send_messages: false, can_send_audios: false, can_send_documents: false, can_send_photos: false, can_send_videos: false, can_send_video_notes: false, can_send_voice_notes: false, can_send_polls: false, can_send_other_messages: false, can_add_web_page_previews: false },
-      });
-    } catch {}
-    await ctx.reply(`تم كتم ${tRole} وحسابه: ${rep.from.first_name || 'المستخدم'}`, { reply_to_message_id: ctx.message.message_id });
-    return;
-  }
-
-  if (isGrp && (text === 'إلغاء الكتم' || text === 'الغاء الكتم')) {
-    if (POWER[await getRank(ctx, from.id)] < POWER.مدير) {
-      await ctx.reply('هذا الأمر متاح للإدارة فقط.', { reply_to_message_id: ctx.message.message_id });
-      return;
-    }
-    const rep = ctx.message.reply_to_message;
-    if (!rep || !rep.from) { await ctx.reply('يرجى الرد على رسالة العضو ثم كتابة: إلغاء الكتم', { reply_to_message_id: ctx.message.message_id }); return; }
-    getMuteSet(chat.id).delete(rep.from.id);
-    try {
-      await ctx.telegram.restrictChatMember(chat.id, rep.from.id, {
-        permissions: { can_send_messages: true, can_send_audios: true, can_send_documents: true, can_send_photos: true, can_send_videos: true, can_send_video_notes: true, can_send_voice_notes: true, can_send_polls: true, can_send_other_messages: true, can_add_web_page_previews: true },
-      });
-    } catch {}
-    await ctx.reply(`تم إلغاء الكتم عن ${rep.from.first_name || 'المستخدم'}.`, { reply_to_message_id: ctx.message.message_id });
-    return;
-  }
-
-  const ents = [...(ctx.message.entities || []), ...(ctx.message.caption_entities || [])];
-  const hasUrl = ents.some((e) => e.type === 'url' || e.type === 'text_link') || /(https?:\/\/|t\.me\/|www\.)\S+/i.test(text || ctx.message.caption || '');
-  if (isGrp && hasUrl && POWER[await getRank(ctx, from.id)] < POWER.مدير) {
-    try { await ctx.deleteMessage(ctx.message.message_id); } catch {}
-    await ctx.reply(`عذراً ${from.first_name || 'عزيزي'}، يُمنع إرسال الروابط في المجموعة.`, { reply_to_message_id: ctx.message.message_id });
-    return;
-  }
-
-  if (text && botCallName && text === botCallName) {
-    await ctx.reply(nameReplies[replyIdx++ % nameReplies.length], { reply_to_message_id: ctx.message.message_id });
-    return;
-  }
-
-  return next();
-});
-
-bot.launch({ allowedUpdates: ['message', 'my_chat_member'] }).then(() => console.log('Red Rose bot is running...'));
-process.once('SIGINT', () => bot.stop('SIGINT'));
-process.once('SIGTERM', () => bot.stop('SIGTERM'));
-  
+        permissions: { can_send_messages: false, can_send_audios: false, can_send_documents: false, can_send_photos: false, can_send_videos: false,
+                      
