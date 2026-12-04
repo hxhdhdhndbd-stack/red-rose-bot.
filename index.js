@@ -10,6 +10,14 @@ if (!token) {
   process.exit(1);
 }
 
+process.on('uncaughtException', (err) => {
+  console.error('UNCAUGHT_EXCEPTION:', err && err.stack ? err.stack : err);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('UNHANDLED_REJECTION:', reason);
+});
+
 http
   .createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -30,8 +38,6 @@ const mutedUsers = new Map();
 const messageCounts = new Map();
 const warnCounts = new Map();
 const strikeCounts = new Map();
-
-// خاصية الرتب لكل مجموعة: chatId -> Map(userId -> 'مالك' | 'مشرف' | 'مدير' | 'مميز' | 'عضو')
 const chatRanks = new Map();
 
 const RANK_POWER = {
@@ -48,16 +54,12 @@ function isBotDeveloper(userId) {
 }
 
 function getChatRankMap(chatId) {
-  if (!chatRanks.has(chatId)) {
-    chatRanks.set(chatId, new Map());
-  }
+  if (!chatRanks.has(chatId)) chatRanks.set(chatId, new Map());
   return chatRanks.get(chatId);
 }
 
 function getChatMuteSet(chatId) {
-  if (!mutedUsers.has(chatId)) {
-    mutedUsers.set(chatId, new Set());
-  }
+  if (!mutedUsers.has(chatId)) mutedUsers.set(chatId, new Set());
   return mutedUsers.get(chatId);
 }
 
@@ -89,7 +91,6 @@ function getNextNameReply() {
   return reply;
 }
 
-// قراءة رتبة الشخص (مطور / مالك / مشرف / مدير / مميز / عضو)
 async function getUserRank(ctx, userId) {
   if (isBotDeveloper(userId)) return 'مطور';
 
@@ -104,20 +105,15 @@ async function getUserRank(ctx, userId) {
   } catch {}
 
   const savedRank = getChatRankMap(chatId).get(userId);
-  if (savedRank && RANK_POWER[savedRank]) {
-    return savedRank;
-  }
+  if (savedRank && RANK_POWER[savedRank]) return savedRank;
 
   return 'عضو';
 }
 
 function setUserRank(chatId, userId, rankName) {
   const map = getChatRankMap(chatId);
-  if (rankName === 'عضو') {
-    map.delete(userId);
-  } else {
-    map.set(userId, rankName);
-  }
+  if (rankName === 'عضو') map.delete(userId);
+  else map.set(userId, rankName);
 }
 
 function formatRankArabic(rankKey) {
@@ -137,7 +133,6 @@ function formatRankArabic(rankKey) {
   }
 }
 
-// التحقق من صلاحية تنفيذ الأوامر الإدارية حسب الرتب
 async function canExecuteModAction(ctx, actorId, targetId, actionLabel) {
   if (Number(actorId) === Number(targetId)) {
     await ctx.reply(`ما تكدر تطبق (${actionLabel}) على نفسك.`, {
@@ -149,7 +144,6 @@ async function canExecuteModAction(ctx, actorId, targetId, actionLabel) {
   const actorRank = await getUserRank(ctx, actorId);
   const targetRank = await getUserRank(ctx, targetId);
 
-  // العضو المميز والعضو العادي بدون أي صلاحيات إدارية
   if (RANK_POWER[actorRank] < RANK_POWER['مدير']) {
     await ctx.reply('هذا الأمر متاح للإدارة فقط (المدير، المشرف، المالك، مطور البوت).', {
       reply_to_message_id: ctx.message.message_id,
@@ -157,7 +151,6 @@ async function canExecuteModAction(ctx, actorId, targetId, actionLabel) {
     return false;
   }
 
-  // المالك والمطور محصنان بالكامل
   if (targetRank === 'مطور' || targetRank === 'مالك') {
     await ctx.reply(`لا يمكن ${actionLabel} المالك أو مطور البوت.`, {
       reply_to_message_id: ctx.message.message_id,
@@ -165,7 +158,6 @@ async function canExecuteModAction(ctx, actorId, targetId, actionLabel) {
     return false;
   }
 
-  // المدير يطبق فقط على العضو المميز والعضو العادي
   if (actorRank === 'مدير') {
     if (RANK_POWER[targetRank] >= RANK_POWER['مدير']) {
       await ctx.reply(`المدير يقدر يطبق (${actionLabel}) على العضو المميز والعضو فقط.`, {
@@ -176,7 +168,6 @@ async function canExecuteModAction(ctx, actorId, targetId, actionLabel) {
     return true;
   }
 
-  // المشرف يطبق على المدير والعضو المميز والعضو (ولا يطبق على مشرف مثله أو المالك أو المطور)
   if (actorRank === 'مشرف') {
     if (RANK_POWER[targetRank] >= RANK_POWER['مشرف']) {
       await ctx.reply(`المشرف يقدر يطبق (${actionLabel}) على المدير والعضو المميز والعضو فقط.`, {
@@ -187,7 +178,6 @@ async function canExecuteModAction(ctx, actorId, targetId, actionLabel) {
     return true;
   }
 
-  // المالك والمطور يطبقان على الجميع (أقل من رتبتهما)
   return RANK_POWER[actorRank] > RANK_POWER[targetRank];
 }
 
@@ -360,10 +350,10 @@ bot.on('message', async (ctx, next) => {
 
   if (isGroup) incrementUserMessages(chat.id, from.id);
 
-  // معرفة رتبتي أو رتبة الشخص المردود عليه
+  // أمر "رتبتي" يرد على الكاتب باسم رتبته
   if (isGroup && text === 'رتبتي') {
     const myRank = await getUserRank(ctx, from.id);
-    await ctx.reply(`رتبتك في المجموعة هي: ${formatRankArabic(myRank)}`, {
+    await ctx.reply(`رتبتك: ${formatRankArabic(myRank)}`, {
       reply_to_message_id: ctx.message.message_id,
     });
     return;
@@ -379,13 +369,12 @@ bot.on('message', async (ctx, next) => {
     }
     const targetRank = await getUserRank(ctx, replyMsg.from.id);
     await ctx.reply(
-      `رتبة (${formatUserDisplayName(replyMsg.from)}) هي: ${formatRankArabic(targetRank)}`,
+      `رتبة (${formatUserDisplayName(replyMsg.from)}): ${formatRankArabic(targetRank)}`,
       { reply_to_message_id: ctx.message.message_id }
     );
     return;
   }
 
-  // أوامر إدارة الرتب (مدير / مميز / مشرف / مالك) بالرد
   if (
     isGroup &&
     [
@@ -461,7 +450,6 @@ bot.on('message', async (ctx, next) => {
       return;
     }
 
-    // أوامر رفع/تنزيل مشرف أو مالك متاحة للمالك والمطور فقط
     if (RANK_POWER[actorRank] < RANK_POWER['مالك']) {
       await ctx.reply('هذا الأمر متاح للمالك ومطور البوت فقط.', {
         reply_to_message_id: ctx.message.message_id,
@@ -639,4 +627,15 @@ bot.on('message', async (ctx, next) => {
       await ctx.reply('يرجى الرد على رسالة العضو المطلوب كتمه ثم كتابة: كتم', {
         reply_to_message_id: ctx.message.message_id,
       });
-    
+      return;
+    }
+    const targetUser = replyMsg.from;
+    const targetId = targetUser.id;
+    const targetName = targetUser.first_name || 'المستخدم';
+    const targetRankKey = await getUserRank(ctx, targetId);
+    const targetRoleArabic = formatRankArabic(targetRankKey);
+
+    if (!(await canExecuteModAction(ctx, from.id, targetId, 'كتم'))) return;
+
+    getChatMuteSet(chat.id).add(targetId);
+    const farFutureUnix = Math.floor(Date.now() / 1000) + 366 * 24
