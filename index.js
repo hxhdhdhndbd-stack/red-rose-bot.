@@ -51,18 +51,50 @@ function getUserMessageCount(chatId, userId) {
   return messageCounts.get(`${chatId}:${userId}`) || 0;
 }
 
-async function getMemberRoleLabel(ctx, userId) {
-  if (ownerId && userId === ownerId) return 'مالك البوت';
+// STA: الرتبة (مطور البوت / المالك / مشرف / العضو)
+async function getUserRankSta(ctx, userId) {
+  if (ownerId && userId === ownerId) return 'مطور البوت';
   if (!ctx.chat || (ctx.chat.type !== 'group' && ctx.chat.type !== 'supergroup')) {
-    return 'مستخدم';
+    return 'العضو';
   }
   try {
     const member = await ctx.telegram.getChatMember(ctx.chat.id, userId);
-    if (member.status === 'creator') return 'مالك المجموعة';
+    if (member.status === 'creator') return 'المالك';
     if (member.status === 'administrator') return 'مشرف';
-    return 'عضو';
+    return 'العضو';
   } catch {
-    return 'عضو';
+    return 'العضو';
+  }
+}
+
+// TIT: اللقب المخصص أو "لا يوجد"
+async function getUserTitleTit(ctx, userId) {
+  if (!ctx.chat || (ctx.chat.type !== 'group' && ctx.chat.type !== 'supergroup')) {
+    return 'لا يوجد';
+  }
+  try {
+    const member = await ctx.telegram.getChatMember(ctx.chat.id, userId);
+    if (member.custom_title && member.custom_title.trim()) {
+      return member.custom_title.trim();
+    }
+    return 'لا يوجد';
+  } catch {
+    return 'لا يوجد';
+  }
+}
+
+async function getMemberRoleLabel(ctx, userId) {
+  if (ownerId && userId === ownerId) return 'مطور البوت';
+  if (!ctx.chat || (ctx.chat.type !== 'group' && ctx.chat.type !== 'supergroup')) {
+    return 'العضو';
+  }
+  try {
+    const member = await ctx.telegram.getChatMember(ctx.chat.id, userId);
+    if (member.status === 'creator') return 'المالك';
+    if (member.status === 'administrator') return 'مشرف';
+    return 'العضو';
+  } catch {
+    return 'العضو';
   }
 }
 
@@ -96,13 +128,8 @@ async function sendUserIdCard(ctx, targetUser) {
     [targetUser.first_name, targetUser.last_name].filter(Boolean).join(' ') || 'بدون اسم';
   const usernameText = targetUser.username ? `@${targetUser.username}` : 'لا يوجد';
   const msgCount = getUserMessageCount(ctx.chat && ctx.chat.id, targetUser.id);
-  const roleLabel = await getMemberRoleLabel(ctx, targetUser.id);
-  const mutedNow =
-    ctx.chat && (ctx.chat.type === 'group' || ctx.chat.type === 'supergroup')
-      ? isUserMuted(ctx.chat.id, targetUser.id)
-        ? 'مكتوم'
-        : 'غير مكتوم'
-      : 'غير متاح';
+  const staValue = await getUserRankSta(ctx, targetUser.id);
+  const titValue = await getUserTitleTit(ctx, targetUser.id);
   const bioText = await getUserBioText(ctx, targetUser.id);
 
   const caption =
@@ -110,8 +137,8 @@ async function sendUserIdCard(ctx, targetUser) {
     `𝐔𝐒𝐄 ▹ ${usernameText}\n` +
     `𝐌𝐒𝐆 ▹ ${msgCount}\n` +
     `𝐈𝐃 ▹ ${targetUser.id}\n` +
-    `𝐒𝐓𝐀 ▹ ${mutedNow}\n` +
-    `𝐓𝐈𝐓 ▹ ${roleLabel}\n` +
+    `𝐒𝐓𝐀 ▹ ${staValue}\n` +
+    `𝐓𝐈𝐓 ▹ ${titValue}\n` +
     `𝐁𝐈𝐎 ▹ ${bioText}`;
 
   try {
@@ -212,7 +239,7 @@ bot.on('message', async (ctx, next) => {
     const targetRole = await getMemberRoleLabel(ctx, targetId);
 
     if (ownerId && targetId === ownerId) {
-      await ctx.reply('لا يمكن كتم مالك البوت.', {
+      await ctx.reply('لا يمكن كتم مطور البوت.', {
         reply_to_message_id: ctx.message.message_id,
       });
       return;
