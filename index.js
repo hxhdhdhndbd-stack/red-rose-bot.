@@ -1,5 +1,5 @@
 const http = require('http');
-const { Telegraf } = require('telegraf');
+const { Telegraf, Markup } = require('telegraf');
 
 const token = process.env.BOT_TOKEN;
 const ownerId = Number(process.env.OWNER_ID || 0);
@@ -38,6 +38,80 @@ const rankAr = (k) => ({
   عضو: 'العضو',
 }[k] || 'العضو');
 
+const commandsKeyboard = Markup.keyboard([
+  ['1', '2', '3'],
+  ['اوامر Dev', 'اوامر التسليه'],
+  ['اوامر خدميه'],
+  ['التفعيل والتعطيل', 'القفل والفتح'],
+]).resize();
+
+function getCommandsSectionText(key) {
+  switch (key) {
+    case '1':
+    case 'م 1':
+    case 'اوامر الادمنيه':
+      return (
+        '• أوامر الأدمنية والرتب:\n' +
+        '• كتم / إلغاء الكتم (بالرد)\n' +
+        '• طرد (بالرد)\n' +
+        '• تحذير / مسح التحذيرات (3 تحذيرات = إنذار)\n' +
+        '• إنذار / مسح الإنذارات (3 إنذارات = طرد)\n' +
+        '• رفع مدير / تنزيل مدير\n' +
+        '• رفع مميز / تنزيل مميز\n' +
+        '• رفع مشرف / تنزيل مشرف\n' +
+        '• رفع مالك / تنزيل مالك'
+      );
+    case '2':
+    case 'م 2':
+    case 'اوامر الاعدادات':
+      return (
+        '• أوامر الإعدادات:\n' +
+        '• حماية الروابط مفعلة للأعضاء\n' +
+        '• التفعيل التلقائي عند رفع البوت مشرفاً\n' +
+        '• احترام هرمية الرتب في جميع الأوامر'
+      );
+    case '3':
+    case 'م 3':
+    case 'اوامر القفل - الفتح':
+    case 'القفل والفتح':
+      return (
+        '• أوامر القفل والفتح:\n' +
+        '• منع الروابط للأعضاء تلقائياً\n' +
+        '• الكتم الدائم وحذف رسائل المكتوم فوراً'
+      );
+    case 'م 4':
+    case 'اوامر التسليه':
+      return (
+        '• أوامر التسلية والنداء:\n' +
+        `• نداء البوت بكتابة اسمه (${botCallName}) للرد المتغير\n` +
+        '• رتبتي (لعرض رتبتك الحالية)'
+      );
+    case 'م 5':
+    case 'اوامر Dev':
+      return (
+        '• أوامر المطور (Dev):\n' +
+        '• تغيير اسم البوت (متاح للمطور فقط)\n' +
+        '• إدارة رتب المجموعة بالكامل'
+      );
+    case 'م 6':
+    case 'اوامر خدميه':
+      return (
+        '• الأوامر الخدمية:\n' +
+        '• ايدي (لعرض بطاقتك)\n' +
+        '• معلوماته (بالرد لعرض بطاقة الشخص)\n' +
+        '• الأوامر (لعرض قائمة الأوامر)'
+      );
+    case 'التفعيل والتعطيل':
+      return (
+        '• التفعيل والتعطيل:\n' +
+        '• ارفع البوت مشرفاً للتفعيل التلقائي أو أرسل: تفعيل\n' +
+        '• إلغاء الكتم (بالرد لإزالة الكتم)'
+      );
+    default:
+      return null;
+  }
+}
+
 async function getRank(ctx, uid) {
   if (isDev(uid)) return 'مطور';
   const cid = ctx.chat && ctx.chat.id;
@@ -69,7 +143,7 @@ async function canAct(ctx, actorId, targetId, action) {
     return false;
   }
   if (tRank === 'مطور' || tRank === 'مالك') {
-    await ctx.reply(`لا يمكن ${action} المالك أو مطور البوت.`, { reply_to_message_id: ctx.message.message_id });
+    await ctx.reply(`لا يمكن تطبيق (${action}) على المالك أو مطور البوت.`, { reply_to_message_id: ctx.message.message_id });
     return false;
   }
   if (aRank === 'مدير' && POWER[tRank] >= POWER.مدير) {
@@ -164,6 +238,28 @@ bot.on('message', async (ctx, next) => {
   if (isGrp) {
     const k = `${chat.id}:${from.id}`;
     msgCounts.set(k, (msgCounts.get(k) || 0) + 1);
+  }
+
+  if (text === 'الاوامر' || text === 'الأوامر') {
+    await ctx.reply(
+      '- أهلاً بك عزيزي في قائمة الاوامر :\n' +
+        '────────────────────\n' +
+        '• م 1 : اوامر الادمنيه\n' +
+        '• م 2 : اوامر الاعدادات\n' +
+        '• م 3 : اوامر القفل - الفتح\n' +
+        '• م 4 : اوامر التسليه\n' +
+        '• م 5 : اوامر Dev\n' +
+        '• م 6 : الاوامر الخدميه\n' +
+        '────────────────────',
+      { reply_to_message_id: ctx.message.message_id, ...commandsKeyboard }
+    );
+    return;
+  }
+
+  const sectionReply = getCommandsSectionText(text);
+  if (sectionReply) {
+    await ctx.reply(sectionReply, { reply_to_message_id: ctx.message.message_id, ...commandsKeyboard });
+    return;
   }
 
   if (isGrp && text === 'رتبتي') {
@@ -359,21 +455,4 @@ bot.on('message', async (ctx, next) => {
 
   const ents = [...(ctx.message.entities || []), ...(ctx.message.caption_entities || [])];
   const hasUrl = ents.some((e) => e.type === 'url' || e.type === 'text_link') || /(https?:\/\/|t\.me\/|www\.)\S+/i.test(text || ctx.message.caption || '');
-  if (isGrp && hasUrl && POWER[await getRank(ctx, from.id)] < POWER.مدير) {
-    try { await ctx.deleteMessage(ctx.message.message_id); } catch {}
-    await ctx.reply(`عذراً ${from.first_name || 'عزيزي'}، يُمنع إرسال الروابط في المجموعة.`, { reply_to_message_id: ctx.message.message_id });
-    return;
-  }
-
-  if (text && botCallName && text === botCallName) {
-    await ctx.reply(nameReplies[replyIdx++ % nameReplies.length], { reply_to_message_id: ctx.message.message_id });
-    return;
-  }
-
-  return next();
-});
-
-bot.launch({ allowedUpdates: ['message', 'my_chat_member'] }).then(() => console.log('Red Rose bot is running...'));
-process.once('SIGINT', () => bot.stop('SIGINT'));
-process.once('SIGTERM', () => bot.stop('SIGTERM'));
-                                                   
+  if (isGrp && hasUrl && POWER[await getRank(
