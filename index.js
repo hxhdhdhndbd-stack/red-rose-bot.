@@ -22,6 +22,9 @@ http
 
 const bot = new Telegraf(token);
 
+// المجموعات المفعّلة: chatId -> boolean
+const activatedChats = new Set();
+
 // تخزين المكتومين بشكل مستمر: chatId -> Set(userId)
 const mutedUsers = new Map();
 
@@ -49,6 +52,42 @@ function incrementUserMessages(chatId, userId) {
 function getUserMessageCount(chatId, userId) {
   if (!chatId) return 0;
   return messageCounts.get(`${chatId}:${userId}`) || 0;
+}
+
+async function isBotAdmin(ctx, chatId) {
+  try {
+    const botInfo = await ctx.telegram.getMe();
+    const member = await ctx.telegram.getChatMember(chatId, botInfo.id);
+    return member.status === 'administrator' || member.status === 'creator';
+  } catch {
+    return false;
+  }
+}
+
+async function getAdminsCount(ctx, chatId) {
+  try {
+    const admins = await ctx.telegram.getChatAdministrators(chatId);
+    return Array.isArray(admins) ? admins.length : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function formatUserDisplayName(user) {
+  if (!user) return 'مستخدم';
+  const full = [user.first_name, user.last_name].filter(Boolean).join(' ').trim();
+  return full || (user.username ? `@${user.username}` : 'مستخدم');
+}
+
+function buildActivationMessage({ auto, actorName, adminsCount, chatTitle }) {
+  const titleLine = auto ? '• المجموعه تم تفعيلها تلقائي' : '• المجموعه تم تفعيلها';
+  return (
+    `${titleLine}\n` +
+    `• بواسطة ↤︎ ${actorName}\n` +
+    `• عدد الادمنيه ↤︎ ${adminsCount}\n` +
+    `-\n` +
+    `(${chatTitle})`
+  );
 }
 
 // STA: الرتبة (مطور البوت / المالك / مشرف / العضو)
@@ -161,15 +200,41 @@ async function sendUserIdCard(ctx, targetUser) {
   });
 }
 
+// تفعيل تلقائي عند رفع البوت إلى مشرف
+bot.on('my_chat_member', async (ctx) => {
+  const chat = ctx.chat;
+  const update = ctx.myChatMember;
+  if (!chat || !update) return;
+  if (chat.type !== 'group' && chat.type !== 'supergroup') return;
+
+  const oldStatus = update.old_chat_member && update.old_chat_member.status;
+  const newStatus = update.new_chat_member && update.new_chat_member.status;
+
+  if (newStatus === 'administrator' && oldStatus !== 'administrator') {
+    activatedChats.add(chat.id);
+    const adminsCount = await getAdminsCount(ctx, chat.id);
+    const actorName = formatUserDisplayName(update.from);
+    const chatTitle = chat.title || 'المجموعة';
+
+    await ctx.telegram.sendMessage(
+      chat.id,
+      buildActivationMessage({
+        auto: true,
+        actorName,
+        adminsCount,
+        chatTitle,
+      })
+    );
+  }
+});
+
 bot.start(async (ctx) => {
   await ctx.reply(
-    'أهلاً بك في بوت الحماية Red Rose الخاص بمجتمع Silver Palace | ArabVerse.\n\n' +
-      'الأوامر المتاحة:\n' +
-      '• ايدي — عرض معلوماتك وصورتك\n' +
-      '• معلوماته — بالرد على رسالة شخص لعرض معلوماته وصورته\n' +
-      '• كتم — بالرد على رسالة العضو لكتمه حتى كتابة: إلغاء الكتم\n' +
-      '• إلغاء الكتم — بالرد على رسالة العضو لرفع الكتم عنه\n' +
-      '• رسائل العضو المكتوم تُحذف تلقائياً.'
+    '• حللتم أهلًا ووطِئتم سهلًا \n' +
+      'بالبوت الخاص بمجتمع Silver palace\n' +
+      '• إختصاص البوت حماية المجموعات\n' +
+      '• يمكنك إضافة البوت الى مجموعتك ورفعه كأدمن.\n' +
+      '• بعد رفع البوت كأدمن (مشرف) أرسل "تفعيل" .'
   );
 });
 
@@ -196,13 +261,41 @@ bot.on('message', async (ctx, next) => {
     incrementUserMessages(chat.id, from.id);
   }
 
-  // 2) أمر "ايدي" يطلع معلومات الشخص الذي كتب الأمر
+  // 2) أمر "تفعيل"
+  if (isGroup && text === 'تفعيل') {
+    const botAdminNow = await isBotAdmin(ctx, chat.id);
+    if (!botAdminNow) {
+      await ctx.reply(
+        'لم يتم تفعيل المجموعة الرجاء رفع البوت الى المشرف وكتابه تفعيل',
+        { reply_to_message_id: ctx.message.message_id }
+      );
+      return;
+    }
+
+    activatedChats.add(chat.id);
+    const adminsCount = await getAdminsCount(ctx, chat.id);
+    const actorName = formatUserDisplayName(from);
+    const chatTitle = chat.title || 'المجموعة';
+
+    await ctx.reply(
+      buildActivationMessage({
+        auto: false,
+        actorName,
+        adminsCount,
+        chatTitle,
+      }),
+      { reply_to_message_id: ctx.message.message_id }
+    );
+    return;
+  }
+
+  // 3) أمر "ايدي" يطلع معلومات الشخص الذي كتب الأمر
   if (text === 'ايدي') {
     await sendUserIdCard(ctx, from);
     return;
   }
 
-  // 3) أمر "معلوماته" بالرد على رسالة شخص يطلع معلومات الشخص المردود عليه
+  // 4) أمر "معلوماته" بالرد على رسالة شخص يطلع معلومات الشخص المردود عليه
   if (text === 'معلوماته') {
     const replyMsg = ctx.message.reply_to_message;
     if (!replyMsg || !replyMsg.from) {
@@ -215,7 +308,7 @@ bot.on('message', async (ctx, next) => {
     return;
   }
 
-  // 4) أمر "كتم" بالرد على رسالة (مستمر حتى كتابة "إلغاء الكتم")
+  // 5) أمر "كتم" بالرد على رسالة (مستمر حتى كتابة "إلغاء الكتم")
   if (isGroup && text === 'كتم') {
     const allowed = await isAdminOrOwner(ctx, from.id);
     if (!allowed) {
@@ -282,7 +375,7 @@ bot.on('message', async (ctx, next) => {
     return;
   }
 
-  // 5) أمر "إلغاء الكتم" بالرد على رسالة
+  // 6) أمر "إلغاء الكتم" بالرد على رسالة
   if (isGroup && (text === 'إلغاء الكتم' || text === 'الغاء الكتم')) {
     const allowed = await isAdminOrOwner(ctx, from.id);
     if (!allowed) {
@@ -329,7 +422,7 @@ bot.on('message', async (ctx, next) => {
     return;
   }
 
-  // 6) حماية الروابط للأعضاء العاديين
+  // 7) حماية الروابط للأعضاء العاديين
   const entities = [
     ...(ctx.message.entities || []),
     ...(ctx.message.caption_entities || []),
@@ -358,7 +451,7 @@ bot.on('message', async (ctx, next) => {
   return next();
 });
 
-bot.launch().then(() => {
+bot.launch({ allowedUpdates: ['message', 'my_chat_member'] }).then(() => {
   console.log('Red Rose bot is running...');
 });
 
