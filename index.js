@@ -1,102 +1,291 @@
 const { Telegraf } = require('telegraf');
 
 const token = process.env.BOT_TOKEN;
-const ownerId = Number(process.env.OWNER_ID || '5805097001');
+const ownerId = Number(process.env.OWNER_ID || 0);
 
 if (!token) {
-  console.error('Missing BOT_TOKEN environment variable');
+  console.error('BOT_TOKEN is missing!');
   process.exit(1);
 }
 
 const bot = new Telegraf(token);
-const warns = new Map();
 
-async function isPrivileged(ctx) {
-  if (ctx.from && ctx.from.id === ownerId) return true;
-  if (!ctx.chat || (ctx.chat.type !== 'group' && ctx.chat.type !== 'supergroup')) {
-    return true;
+// تخزين المكتومين مؤقتاً: chatId -> Map(userId -> untilTimestampMs)
+const mutedUsers = new Map();
+
+function getChatMuteMap(chatId) {
+  if (!mutedUsers.has(chatId)) {
+    mutedUsers.set(chatId, new Map());
   }
-  const member = await ctx.telegram.getChatMember(ctx.chat.id, ctx.from.id);
-  return member.status === 'administrator' || member.status === 'creator';
+  return mutedUsers.get(chatId);
 }
 
-bot.command('start', (ctx) => {
-  ctx.reply('بوت حماية Red Rose لـ Silver Palace | ArabVerse جاهز ويعمل.');
-});
-
-bot.command('myid', async (ctx) => {
-  if (!ctx.from || ctx.from.id !== ownerId) return;
-  await ctx.reply(`Owner ID: ${ownerId} | Chat ID: ${ctx.chat ? ctx.chat.id : 'private'}`);
-});
-
-bot.command('mute', async (ctx) => {
-  if (!ctx.chat || (ctx.chat.type !== 'group' && ctx.chat.type !== 'supergroup')) return;
-  if (!(await isPrivileged(ctx))) return;
-
-  const replyMsg = ctx.message && ctx.message.reply_to_message;
-  if (!replyMsg || !replyMsg.from) {
-    return ctx.reply('رد على رسالة العضو واكتب /mute [دقائق]، مثلاً: /mute 10');
+function isUserMuted(chatId, userId) {
+  const map = getChatMuteMap(chatId);
+  const until = map.get(userId);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    map.delete(userId);
+    return false;
   }
+  return true;
+}
 
-  const targetId = replyMsg.from.id;
-  if (targetId === ownerId) {
-    return ctx.reply('لا يمكن كتم حساب المالك.');
+async function getMemberRoleLabel(ctx, userId) {
+  if (ownerId && userId === ownerId) return 'مالك البوت';
+  if (!ctx.chat || (ctx.chat.type !== 'group' && ctx.chat.type !== 'supergroup')) {
+    return 'مستخدم';
   }
-
-  const targetMember = await ctx.telegram.getChatMember(ctx.chat.id, targetId);
-  if (targetMember.status === 'administrator' || targetMember.status === 'creator') {
-    return ctx.reply('لا يمكن كتم المشرفين.');
+  try {
+    const member = await ctx.telegram.getChatMember(ctx.chat.id, userId);
+    if (member.status === 'creator') return 'مالك المجموعة';
+    if (member.status === 'administrator') return 'مشرف';
+    return 'عضو';
+  } catch {
+    return 'عضو';
   }
+}
 
-  const parts = ctx.message.text.trim().split(/\s+/);
-  const minutes = Math.max(1, Math.min(1440, Number(parts[1]) || 10));
-  const untilDate = Math.floor(Date.now() / 1000) + minutes * 60;
+async function isAdminOrOwner(ctx, userId) {
+  if (ownerId && userId === ownerId) return true;
+  if (!ctx.chat || (ctx.chat.type !== 'group' && ctx.chat.type !== 'supergroup')) {
+    return false;
+  }
+  try {
+    const member = await ctx.telegram.getChatMember(ctx.chat.id, userId);
+    return ['creator', 'administrator'].includes(member.status);
+  } catch {
+    return false;
+  }
+}
+
+async function sendUserIdCard(ctx, targetUser) {
+  const fullName =
+    [targetUser.first_name, targetUser.last_name].filter(Boolean).join(' ') || 'بدون اسم';
+  const usernameText = targetUser.username ? `@${targetUser.username}` : 'لا يوجد';
+  const roleLabel = await getMemberRoleLabel(ctx, targetUser.id);
+  const mutedNow =
+    ctx.chat && (ctx.chat.type === 'group' || ctx.chat.type === 'supergroup')
+      ? isUserMuted(ctx.chat.id, targetUser.id)
+        ? 'مكتوم'
+        : 'غير مكتوم'
+      : 'غير متاح';
+
+  const caption =
+    `معلومات الحساب:\n` +
+    `• الاسم: ${fullName}\n` +
+    `• المعرف: ${usernameText}\n` +
+    `• الآيدي: ${targetUser.id}\n` +
+    `• الرتبة: ${roleLabel}\n` +
+    `• الحالة: ${mutedNow}`;
 
   try {
-    await ctx.telegram.restrictChatMember(ctx.chat.id, targetId, {
-      until_date: untilDate,
-      permissions: {
-        can_send_messages: false,
-        can_send_audios: false,
-        can_send_documents: false,
-        can_send_photos: false,
-        can_send_videos: false,
-        can_send_video_notes: false,
-        can_send_voice_notes: false,
-        can_send_polls: false,
-        can_send_other_messages: false,
-        can_add_web_page_previews: false
-      }
-    });
-    await ctx.reply(`تم كتم @${replyMsg.from.username || replyMsg.from.first_name} لمدة ${minutes} دقيقة.`);
-  } catch (err) {
-    await ctx.reply('تأكد أن البوت مشرف ويمتلك صلاحية تقييد الأعضاء.');
+    const photos = await ctx.telegram.getUserProfilePhotos(targetUser.id, 0, 1);
+    const firstPhotoSizes = photos && photos.photos && photos.photos[0];
+    if (firstPhotoSizes && firstPhotoSizes.length > 0) {
+      const bestPhoto = firstPhotoSizes[firstPhotoSizes.length - 1];
+      await ctx.replyWithPhoto(bestPhoto.file_id, {
+        caption,
+        reply_to_message_id: ctx.message.message_id,
+      });
+      return;
+    }
+  } catch {
+    // إذا لم تتوفر صورة البروفايل نرسل المعلومات كنص
   }
+
+  await ctx.reply(`${caption}\n• الصورة: لا توجد صورة شخصية متاحة`, {
+    reply_to_message_id: ctx.message.message_id,
+  });
+}
+
+bot.start(async (ctx) => {
+  await ctx.reply(
+    'أهلاً بك في بوت الحماية Red Rose الخاص بمجتمع Silver Palace | ArabVerse.\n\n' +
+      'الأوامر المتاحة:\n' +
+      '• ايدي — عرض صورة ومعلومات الحساب (أو الشخص المردود عليه)\n' +
+      '• كتم — كتم العضو بالرد على رسالته (افتراضياً 10 دقائق، أو اكتب: كتم 30)\n' +
+      '• فك الكتم — إزالة الكتم بالرد على رسالة العضو\n' +
+      '• رسائل العضو المكتوم تُحذف تلقائياً.'
+  );
 });
 
 bot.on('message', async (ctx, next) => {
-  const text = ctx.message.text || ctx.message.caption || '';
-  const hasLink = /(https?:\/\/|t\.me\/|telegram\.me\/|www\.)\S+/i.test(text);
+  const chat = ctx.chat;
+  const from = ctx.from;
+  if (!chat || !from) return next();
 
-  if (hasLink && ctx.chat && (ctx.chat.type === 'group' || ctx.chat.type === 'supergroup')) {
-    if (await isPrivileged(ctx)) return next();
+  const isGroup = chat.type === 'group' || chat.type === 'supergroup';
+  const text = ctx.message.text ? ctx.message.text.trim() : '';
 
-    try {
-      await ctx.deleteMessage();
-    } catch (_) {}
-
-    const key = `${ctx.chat.id}:${ctx.from.id}`;
-    const count = (warns.get(key) || 0) + 1;
-    warns.set(key, count);
-
-    await ctx.reply(`@${ctx.from.username || ctx.from.first_name} يُمنع نشر الروابط. تحذير رقم (${count}).`);
+  // 1) أمر "ايدي" لعرض صورة ومعلومات الحساب
+  if (text === 'ايدي') {
+    const replyTarget =
+      ctx.message.reply_to_message && ctx.message.reply_to_message.from
+        ? ctx.message.reply_to_message.from
+        : from;
+    await sendUserIdCard(ctx, replyTarget);
     return;
   }
+
+  // 2) أمر "كتم" أو "كتم <دقائق>" بالرد على رسالة
+  if (isGroup && /^كتم(\s+\d+)?$/u.test(text)) {
+    const allowed = await isAdminOrOwner(ctx, from.id);
+    if (!allowed) {
+      await ctx.reply('هذا الأمر متاح للإدارة فقط.', {
+        reply_to_message_id: ctx.message.message_id,
+      });
+      return;
+    }
+
+    const replyMsg = ctx.message.reply_to_message;
+    if (!replyMsg || !replyMsg.from) {
+      await ctx.reply('يرجى الرد على رسالة العضو المطلوب كتمه ثم كتابة: كتم', {
+        reply_to_message_id: ctx.message.message_id,
+      });
+      return;
+    }
+
+    const targetId = replyMsg.from.id;
+    const targetName = replyMsg.from.first_name || 'المستخدم';
+
+    if (ownerId && targetId === ownerId) {
+      await ctx.reply('لا يمكن كتم مالك البوت.', {
+        reply_to_message_id: ctx.message.message_id,
+      });
+      return;
+    }
+
+    const targetIsAdmin = await isAdminOrOwner(ctx, targetId);
+    if (targetIsAdmin) {
+      await ctx.reply('لا يمكن كتم مشرف في المجموعة.', {
+        reply_to_message_id: ctx.message.message_id,
+      });
+      return;
+    }
+
+    const match = text.match(/^كتم(?:\s+(\d+))?$/u);
+    const minutes = match && match[1] ? Math.max(1, parseInt(match[1], 10)) : 10;
+    const untilMs = Date.now() + minutes * 60 * 1000;
+
+    getChatMuteMap(chat.id).set(targetId, untilMs);
+
+    try {
+      await ctx.telegram.restrictChatMember(chat.id, targetId, {
+        until_date: Math.floor(untilMs / 1000),
+        permissions: {
+          can_send_messages: false,
+          can_send_audios: false,
+          can_send_documents: false,
+          can_send_photos: false,
+          can_send_videos: false,
+          can_send_video_notes: false,
+          can_send_voice_notes: false,
+          can_send_polls: false,
+          can_send_other_messages: false,
+          can_add_web_page_previews: false,
+        },
+      });
+    } catch {
+      // يعتمد البوت أيضاً على الحذف الفوري لرسائل المكتوم
+    }
+
+    await ctx.reply(`تم كتم ${targetName} لمدة ${minutes} دقيقة، وسيتم حذف رسائله تلقائياً.`, {
+      reply_to_message_id: ctx.message.message_id,
+    });
+    return;
+  }
+
+  // 3) أمر "فك الكتم" بالرد على رسالة
+  if (isGroup && text === 'فك الكتم') {
+    const allowed = await isAdminOrOwner(ctx, from.id);
+    if (!allowed) {
+      await ctx.reply('هذا الأمر متاح للإدارة فقط.', {
+        reply_to_message_id: ctx.message.message_id,
+      });
+      return;
+    }
+
+    const replyMsg = ctx.message.reply_to_message;
+    if (!replyMsg || !replyMsg.from) {
+      await ctx.reply('يرجى الرد على رسالة العضو ثم كتابة: فك الكتم', {
+        reply_to_message_id: ctx.message.message_id,
+      });
+      return;
+    }
+
+    const targetId = replyMsg.from.id;
+    const targetName = replyMsg.from.first_name || 'المستخدم';
+    getChatMuteMap(chat.id).delete(targetId);
+
+    try {
+      await ctx.telegram.restrictChatMember(chat.id, targetId, {
+        permissions: {
+          can_send_messages: true,
+          can_send_audios: true,
+          can_send_documents: true,
+          can_send_photos: true,
+          can_send_videos: true,
+          can_send_video_notes: true,
+          can_send_voice_notes: true,
+          can_send_polls: true,
+          can_send_other_messages: true,
+          can_add_web_page_previews: true,
+        },
+      });
+    } catch {
+      // تجاهل إذا لم يكن مقيداً على مستوى تليجرام
+    }
+
+    await ctx.reply(`تم فك الكتم عن ${targetName}.`, {
+      reply_to_message_id: ctx.message.message_id,
+    });
+    return;
+  }
+
+  // 4) حذف أي رسالة يرسلها مستخدم مكتوم فوراً
+  if (isGroup && isUserMuted(chat.id, from.id)) {
+    try {
+      await ctx.deleteMessage(ctx.message.message_id);
+    } catch {
+      // تأكد من تفعيل صلاحية حذف الرسائل للبوت
+    }
+    return;
+  }
+
+  // 5) حماية الروابط للأعضاء العاديين
+  const entities = [
+    ...(ctx.message.entities || []),
+    ...(ctx.message.caption_entities || []),
+  ];
+  const hasLinkEntity = entities.some((e) => e.type === 'url' || e.type === 'text_link');
+  const hasPlainUrl = /(https?:\/\/|t\.me\/|www\.)\S+/i.test(
+    text || ctx.message.caption || ''
+  );
+
+  if (isGroup && (hasLinkEntity || hasPlainUrl)) {
+    const exempt = await isAdminOrOwner(ctx, from.id);
+    if (!exempt) {
+      try {
+        await ctx.deleteMessage(ctx.message.message_id);
+      } catch {
+        // تأكد من تفعيل صلاحية حذف الرسائل للبوت
+      }
+      await ctx.reply(
+        `عذراً ${from.first_name || 'عزيزي'}، يُمنع إرسال الروابط في المجموعة.`,
+        { reply_to_message_id: ctx.message.message_id }
+      );
+    }
+    return;
+  }
+
   return next();
 });
 
-bot.launch();
-console.log('Red Rose bot is running...');
+bot.launch().then(() => {
+  console.log('Red Rose bot is running...');
+});
 
 process.once('SIGINT', () => bot.stop('SIGINT'));
 process.once('SIGTERM', () => bot.stop('SIGTERM'));
+                      
