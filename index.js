@@ -55,6 +55,7 @@ let whisperSeq = 1;
 
 const POWER = { عضو: 1, مميز: 2, ادمن: 3, مدير: 4, منشئ: 5, مشرف: 6, مالك: 7, مطور: 8 };
 const isDev = (id) => Boolean(ownerId && Number(id) === ownerId) || Boolean(globalRanks.get(Number(id)) === 'مطور ثانوي');
+const canOpenCmds = (rankKey) => POWER[rankKey] >= POWER.مشرف;
 const getMuteSet = (cid) => (mutedUsers.has(cid) ? mutedUsers.get(cid) : mutedUsers.set(cid, new Set()).get(cid));
 const getBanSet = (cid) => (bannedUsers.has(cid) ? bannedUsers.get(cid) : bannedUsers.set(cid, new Set()).get(cid));
 const getRestrictSet = (cid) => (restrictedUsers.has(cid) ? restrictedUsers.get(cid) : restrictedUsers.set(cid, new Set()).get(cid));
@@ -137,12 +138,27 @@ const rankAr = (k) => ({
   عضو: 'العضو',
 }[k] || 'العضو');
 
-const commandsKeyboard = Markup.keyboard([
-  ['1', '2', '3'],
-  ['اوامر Dev', 'اوامر التسليه'],
-  ['اوامر خدميه'],
-  ['التفعيل والتعطيل', 'القفل والفتح'],
-]).resize();
+const commandsInlineMenu = Markup.inlineKeyboard([
+  [
+    Markup.button.callback('1', 'cmd:1'),
+    Markup.button.callback('2', 'cmd:2'),
+    Markup.button.callback('3', 'cmd:3'),
+  ],
+  [
+    Markup.button.callback('اوامر التسليه', 'cmd:fun'),
+    Markup.button.callback('اوامر Dev', 'cmd:dev'),
+  ],
+  [
+    Markup.button.callback('اوامر خدميه', 'cmd:srv'),
+  ],
+  [
+    Markup.button.callback('التفعيل والتعطيل', 'cmd:tgl'),
+    Markup.button.callback('القفل والفتح', 'cmd:lck'),
+  ],
+  [
+    Markup.button.callback('اخفاء الاوامر', 'cmd:hide'),
+  ],
+]);
 
 function getCommandsSectionText(key) {
   if (customTemplates.has(key)) return customTemplates.get(key);
@@ -241,6 +257,7 @@ function getCommandsSectionText(key) {
         '━━━━━━━━━━━━'
       );
     case '3':
+    case 'lck':
     case 'م 3':
     case 'اوامر القفل - الفتح':
     case 'القفل والفتح':
@@ -306,6 +323,7 @@ function getCommandsSectionText(key) {
         '• تفعيل - تعطيل ردود السورس \n' +
         '━━━━━━━━━━━━'
       );
+    case 'fun':
     case 'م 4':
     case 'اوامر التسليه':
       return (
@@ -320,6 +338,7 @@ function getCommandsSectionText(key) {
         '• رتبتي (لعرض رتبتك الحالية)\n' +
         '━━━━━━━━━━━━'
       );
+    case 'dev':
     case 'م 5':
     case 'اوامر Dev':
       return (
@@ -367,6 +386,7 @@ function getCommandsSectionText(key) {
         '• تحديث\n' +
         '• اعاده تشغيل - reload'
       );
+    case 'srv':
     case 'م 6':
     case 'اوامر خدميه':
       return (
@@ -430,6 +450,7 @@ function getCommandsSectionText(key) {
         'تحويل : بالرد على الفيديو\n' +
         '━━━━━━━━━━━━'
       );
+    case 'tgl':
     case 'التفعيل والتعطيل':
       return '• التفعيل والتعطيل:\n• ارفع البوت مشرفاً للتفعيل التلقائي أو أرسل: تفعيل\n• إلغاء الكتم (بالرد لإزالة الكتم)';
     default:
@@ -551,7 +572,7 @@ function xoMarkup(game) {
     [3, 4, 5].map((i) => Markup.button.callback(sym(game.board[i]), `xo:${game.id}:${i}`)),
     [6, 7, 8].map((i) => Markup.button.callback(sym(game.board[i]), `xo:${game.id}:${i}`)),
   ]);
-      }
+        }
 bot.on('my_chat_member', async (ctx) => {
   const chat = ctx.chat;
   const upd = ctx.myChatMember;
@@ -590,6 +611,26 @@ bot.on('callback_query', async (ctx) => {
   const caller = ctx.from;
   const uid = caller && caller.id;
   if (!uid) return;
+
+  if (data.startsWith('cmd:')) {
+    const rKey = await getRank(ctx, uid);
+    if (!canOpenCmds(rKey)) {
+      await ctx.answerCbQuery('هذا القسم مخصص للمشرف والمالك ومطور البوت فقط.', { show_alert: true });
+      return;
+    }
+    const sec = data.slice(4);
+    if (sec === 'hide') {
+      try { await ctx.editMessageText('تم اخفاء الاوامر بنجاح'); } catch {}
+      await ctx.answerCbQuery('تم اخفاء الاوامر بنجاح');
+      return;
+    }
+    const body = getCommandsSectionText(sec);
+    if (body) {
+      try { await ctx.editMessageText(body, commandsInlineMenu); } catch {}
+    }
+    await ctx.answerCbQuery();
+    return;
+  }
 
   if (data.startsWith('wh:')) {
     const wId = data.slice(3);
@@ -734,16 +775,26 @@ bot.on('message', async (ctx, next) => {
   }
 
   if (text === 'الاوامر' || text === 'الأوامر') {
+    const rKey = await getRank(ctx, from.id);
+    if (!canOpenCmds(rKey)) {
+      await ctx.reply('فتح قائمة الأوامر متاح للمشرف والمالك ومطور البوت فقط.', { reply_to_message_id: ctx.message.message_id });
+      return;
+    }
     await ctx.reply(
       '- أهلاً بك عزيزي في قائمة الاوامر :\n────────────────────\n• م 1 : اوامر الادمنيه\n• م 2 : اوامر الاعدادات\n• م 3 : اوامر القفل - الفتح\n• م 4 : اوامر التسليه\n• م 5 : اوامر Dev\n• م 6 : الاوامر الخدميه\n────────────────────',
-      { reply_to_message_id: ctx.message.message_id, ...commandsKeyboard }
+      { reply_to_message_id: ctx.message.message_id, ...commandsInlineMenu }
     );
     return;
   }
 
   const sectionReply = getCommandsSectionText(text);
   if (sectionReply) {
-    await ctx.reply(sectionReply, { reply_to_message_id: ctx.message.message_id, ...commandsKeyboard });
+    const rKey = await getRank(ctx, from.id);
+    if (!canOpenCmds(rKey)) {
+      await ctx.reply('هذا القسم متاح للمشرف والمالك ومطور البوت فقط.', { reply_to_message_id: ctx.message.message_id });
+      return;
+    }
+    await ctx.reply(sectionReply, { reply_to_message_id: ctx.message.message_id, ...commandsInlineMenu });
     return;
   }
 
@@ -898,7 +949,7 @@ bot.on('message', async (ctx, next) => {
     try { await ctx.telegram.unbanChatMember(chat.id, rep.from.id, { only_if_banned: true }); } catch {}
     await ctx.reply(`تم إلغاء الحظر عن (${dispName(rep.from)}).`, { reply_to_message_id: ctx.message.message_id });
     return;
-                 }
+  }
     if (isGrp && text === 'طرد') {
     const rep = ctx.message.reply_to_message;
     if (!rep || !rep.from) { await ctx.reply('يرجى الرد على رسالة العضو المطلوب طرده ثم كتابة: طرد', { reply_to_message_id: ctx.message.message_id }); return; }
@@ -1073,7 +1124,7 @@ bot.on('message', async (ctx, next) => {
   };
 
   if (isGrp && lockCmdMap[text]) {
-    if (POWER[await getRank(ctx, from.id)] < POWER.مدير) { await ctx.reply('هذا الأمر متاح للمدير فأعلى.', { reply_to_message_id: ctx.message.message_id }); return; }
+    if (!canOpenCmds(await getRank(ctx, from.id))) { await ctx.reply('هذا الأمر متاح للمشرف والمالك ومطور البوت فقط.', { reply_to_message_id: ctx.message.message_id }); return; }
     const [prop, val] = lockCmdMap[text];
     cfg[prop] = val;
     await ctx.reply(`تم تنفيذ: ${text}`, { reply_to_message_id: ctx.message.message_id });
@@ -1109,7 +1160,7 @@ bot.on('message', async (ctx, next) => {
   };
 
   if (isGrp && toggleCmdMap[text]) {
-    if (POWER[await getRank(ctx, from.id)] < POWER.مدير) { await ctx.reply('هذا الأمر متاح للمدير فأعلى.', { reply_to_message_id: ctx.message.message_id }); return; }
+    if (!canOpenCmds(await getRank(ctx, from.id))) { await ctx.reply('أوامر التفعيل والتعطيل متاحة للمشرف والمالك ومطور البوت فقط.', { reply_to_message_id: ctx.message.message_id }); return; }
     const [prop, val] = toggleCmdMap[text];
     cfg[prop] = val;
     if (text === 'تفعيل الحماية') cfg.lockLinks = true;
@@ -1141,7 +1192,7 @@ bot.on('message', async (ctx, next) => {
   }
 
   if (isGrp && text.startsWith('ضع قوانين')) {
-    if (POWER[await getRank(ctx, from.id)] < POWER.مدير) { await ctx.reply('هذا الأمر متاح للمدير فأعلى.', { reply_to_message_id: ctx.message.message_id }); return; }
+    if (!canOpenCmds(await getRank(ctx, from.id))) { await ctx.reply('هذا الأمر متاح للمشرف والمالك ومطور البوت فقط.', { reply_to_message_id: ctx.message.message_id }); return; }
     const val = text.replace(/^ضع قوانين\s*/i, '').trim();
     if (!val) { await ctx.reply('اكتب: ضع قوانين + نص القوانين', { reply_to_message_id: ctx.message.message_id }); return; }
     cfg.rulesText = val;
@@ -1150,7 +1201,7 @@ bot.on('message', async (ctx, next) => {
   }
 
   if (isGrp && text.startsWith('ضع الترحيب')) {
-    if (POWER[await getRank(ctx, from.id)] < POWER.مدير) { await ctx.reply('هذا الأمر متاح للمدير فأعلى.', { reply_to_message_id: ctx.message.message_id }); return; }
+    if (!canOpenCmds(await getRank(ctx, from.id))) { await ctx.reply('هذا الأمر متاح للمشرف والمالك ومطور البوت فقط.', { reply_to_message_id: ctx.message.message_id }); return; }
     const val = text.replace(/^ضع الترحيب\s*/i, '').trim();
     if (!val) { await ctx.reply('اكتب: ضع الترحيب + نص الترحيب', { reply_to_message_id: ctx.message.message_id }); return; }
     cfg.welcomeText = val;
@@ -1159,7 +1210,7 @@ bot.on('message', async (ctx, next) => {
   }
 
   if (isGrp && /^ضـ?ع رابط/i.test(text)) {
-    if (POWER[await getRank(ctx, from.id)] < POWER.مدير) { await ctx.reply('هذا الأمر متاح للمدير فأعلى.', { reply_to_message_id: ctx.message.message_id }); return; }
+    if (!canOpenCmds(await getRank(ctx, from.id))) { await ctx.reply('هذا الأمر متاح للمشرف والمالك ومطور البوت فقط.', { reply_to_message_id: ctx.message.message_id }); return; }
     const val = text.replace(/^ضـ?ع رابط\s*/i, '').trim();
     if (!val) { await ctx.reply('اكتب: ضع رابط + الرابط', { reply_to_message_id: ctx.message.message_id }); return; }
     cfg.linkText = val;
@@ -1168,14 +1219,14 @@ bot.on('message', async (ctx, next) => {
   }
 
   if (isGrp && text === 'مسح الرابط') {
-    if (POWER[await getRank(ctx, from.id)] < POWER.مدير) { await ctx.reply('هذا الأمر متاح للمدير فأعلى.', { reply_to_message_id: ctx.message.message_id }); return; }
+    if (!canOpenCmds(await getRank(ctx, from.id))) { await ctx.reply('هذا الأمر متاح للمشرف والمالك ومطور البوت فقط.', { reply_to_message_id: ctx.message.message_id }); return; }
     cfg.linkText = 'لم يتم وضع رابط للمجموعة بعد.';
     await ctx.reply('تم مسح رابط المجموعة.', { reply_to_message_id: ctx.message.message_id });
     return;
   }
 
   if (isGrp && text === 'انشاء رابط') {
-    if (POWER[await getRank(ctx, from.id)] < POWER.مدير) { await ctx.reply('هذا الأمر متاح للمدير فأعلى.', { reply_to_message_id: ctx.message.message_id }); return; }
+    if (!canOpenCmds(await getRank(ctx, from.id))) { await ctx.reply('هذا الأمر متاح للمشرف والمالك ومطور البوت فقط.', { reply_to_message_id: ctx.message.message_id }); return; }
     try {
       const inv = await ctx.telegram.exportChatInviteLink(chat.id);
       cfg.linkText = inv;
@@ -1194,8 +1245,9 @@ bot.on('message', async (ctx, next) => {
       await ctx.reply('افتح خاص البوت أولاً ثم أرسل: اضف رابط', { reply_to_message_id: ctx.message.message_id });
     }
     return;
-      }
+  }
     if (text === 'تفعيل - تعطيل التحميل' || text === 'تفعيل التحميل' || text === 'تعطيل التحميل') {
+    if (!canOpenCmds(await getRank(ctx, from.id))) { await ctx.reply('هذا الأمر متاح للمشرف والمالك ومطور البوت فقط.', { reply_to_message_id: ctx.message.message_id }); return; }
     if (text === 'تفعيل - تعطيل التحميل') downloadEnabled = !downloadEnabled;
     else downloadEnabled = text.startsWith('تفعيل');
     await ctx.reply(`تم ${downloadEnabled ? 'تفعيل' : 'تعطيل'} التحميل.`, { reply_to_message_id: ctx.message.message_id });
@@ -1458,4 +1510,3 @@ bot.on('message', async (ctx, next) => {
 bot.launch({ allowedUpdates: ['message', 'my_chat_member', 'callback_query'] }).then(() => console.log('Red Rose bot is running...'));
 process.once('SIGINT', () => bot.stop('SIGINT'));
 process.once('SIGTERM', () => bot.stop('SIGTERM'));
-                                                                                         
