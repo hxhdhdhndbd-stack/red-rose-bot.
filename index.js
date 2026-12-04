@@ -1,12 +1,24 @@
+const http = require('http');
 const { Telegraf } = require('telegraf');
 
 const token = process.env.BOT_TOKEN;
 const ownerId = Number(process.env.OWNER_ID || 0);
+const port = Number(process.env.PORT || 3000);
 
 if (!token) {
   console.error('BOT_TOKEN is missing!');
   process.exit(1);
 }
+
+// فتح منفذ HTTP لتجاوز فحص المنفذ في Render Web Service
+http
+  .createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Red Rose bot is alive');
+  })
+  .listen(port, '0.0.0.0', () => {
+    console.log(`HTTP server listening on port ${port}`);
+  });
 
 const bot = new Telegraf(token);
 
