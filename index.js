@@ -25,6 +25,9 @@ const bot = new Telegraf(token);
 // تخزين المكتومين بشكل مستمر: chatId -> Set(userId)
 const mutedUsers = new Map();
 
+// تخزين عدد رسائل كل عضو في كل مجموعة: `${chatId}:${userId}` -> number
+const messageCounts = new Map();
+
 function getChatMuteSet(chatId) {
   if (!mutedUsers.has(chatId)) {
     mutedUsers.set(chatId, new Set());
@@ -34,6 +37,18 @@ function getChatMuteSet(chatId) {
 
 function isUserMuted(chatId, userId) {
   return getChatMuteSet(chatId).has(userId);
+}
+
+function incrementUserMessages(chatId, userId) {
+  const key = `${chatId}:${userId}`;
+  const nextCount = (messageCounts.get(key) || 0) + 1;
+  messageCounts.set(key, nextCount);
+  return nextCount;
+}
+
+function getUserMessageCount(chatId, userId) {
+  if (!chatId) return 0;
+  return messageCounts.get(`${chatId}:${userId}`) || 0;
 }
 
 async function getMemberRoleLabel(ctx, userId) {
@@ -64,10 +79,23 @@ async function isAdminOrOwner(ctx, userId) {
   }
 }
 
+async function getUserBioText(ctx, userId) {
+  try {
+    const chatInfo = await ctx.telegram.getChat(userId);
+    if (chatInfo && chatInfo.bio && chatInfo.bio.trim()) {
+      return chatInfo.bio.trim();
+    }
+  } catch {
+    // في حال عدم إتاحة النبذة
+  }
+  return 'لا توجد نبذة';
+}
+
 async function sendUserIdCard(ctx, targetUser) {
   const fullName =
     [targetUser.first_name, targetUser.last_name].filter(Boolean).join(' ') || 'بدون اسم';
   const usernameText = targetUser.username ? `@${targetUser.username}` : 'لا يوجد';
+  const msgCount = getUserMessageCount(ctx.chat && ctx.chat.id, targetUser.id);
   const roleLabel = await getMemberRoleLabel(ctx, targetUser.id);
   const mutedNow =
     ctx.chat && (ctx.chat.type === 'group' || ctx.chat.type === 'supergroup')
@@ -75,14 +103,16 @@ async function sendUserIdCard(ctx, targetUser) {
         ? 'مكتوم'
         : 'غير مكتوم'
       : 'غير متاح';
+  const bioText = await getUserBioText(ctx, targetUser.id);
 
   const caption =
-    `معلومات الحساب:\n` +
-    `• الاسم: ${fullName}\n` +
-    `• المعرف: ${usernameText}\n` +
-    `• الآيدي: ${targetUser.id}\n` +
-    `• الرتبة: ${roleLabel}\n` +
-    `• الحالة: ${mutedNow}`;
+    `𝐍𝐀𝐌𝐄 ▹ ${fullName}\n` +
+    `𝐔𝐒𝐄 ▹ ${usernameText}\n` +
+    `𝐌𝐒𝐆 ▹ ${msgCount}\n` +
+    `𝐈𝐃 ▹ ${targetUser.id}\n` +
+    `𝐒𝐓𝐀 ▹ ${mutedNow}\n` +
+    `𝐓𝐈𝐓 ▹ ${roleLabel}\n` +
+    `𝐁𝐈𝐎 ▹ ${bioText}`;
 
   try {
     const photos = await ctx.telegram.getUserProfilePhotos(targetUser.id, 0, 1);
@@ -99,7 +129,7 @@ async function sendUserIdCard(ctx, targetUser) {
     // إذا لم تتوفر صورة البروفايل نرسل المعلومات كنص
   }
 
-  await ctx.reply(`${caption}\n• الصورة: لا توجد صورة شخصية متاحة`, {
+  await ctx.reply(caption, {
     reply_to_message_id: ctx.message.message_id,
   });
 }
@@ -124,13 +154,28 @@ bot.on('message', async (ctx, next) => {
   const isGroup = chat.type === 'group' || chat.type === 'supergroup';
   const text = ctx.message.text ? ctx.message.text.trim() : '';
 
-  // 1) أمر "ايدي" يطلع معلومات الشخص الذي كتب الأمر
+  // 1) حذف أي رسالة يرسلها مستخدم مكتوم فوراً
+  if (isGroup && isUserMuted(chat.id, from.id)) {
+    try {
+      await ctx.deleteMessage(ctx.message.message_id);
+    } catch {
+      // تأكد من تفعيل صلاحية حذف الرسائل للبوت
+    }
+    return;
+  }
+
+  // احتساب رسائل العضو في المجموعة
+  if (isGroup) {
+    incrementUserMessages(chat.id, from.id);
+  }
+
+  // 2) أمر "ايدي" يطلع معلومات الشخص الذي كتب الأمر
   if (text === 'ايدي') {
     await sendUserIdCard(ctx, from);
     return;
   }
 
-  // 2) أمر "معلوماته" بالرد على رسالة شخص يطلع معلومات الشخص المردود عليه
+  // 3) أمر "معلوماته" بالرد على رسالة شخص يطلع معلومات الشخص المردود عليه
   if (text === 'معلوماته') {
     const replyMsg = ctx.message.reply_to_message;
     if (!replyMsg || !replyMsg.from) {
@@ -143,7 +188,7 @@ bot.on('message', async (ctx, next) => {
     return;
   }
 
-  // 3) أمر "كتم" بالرد على رسالة (مستمر حتى كتابة "إلغاء الكتم")
+  // 4) أمر "كتم" بالرد على رسالة (مستمر حتى كتابة "إلغاء الكتم")
   if (isGroup && text === 'كتم') {
     const allowed = await isAdminOrOwner(ctx, from.id);
     if (!allowed) {
@@ -210,7 +255,7 @@ bot.on('message', async (ctx, next) => {
     return;
   }
 
-  // 4) أمر "إلغاء الكتم" بالرد على رسالة
+  // 5) أمر "إلغاء الكتم" بالرد على رسالة
   if (isGroup && (text === 'إلغاء الكتم' || text === 'الغاء الكتم')) {
     const allowed = await isAdminOrOwner(ctx, from.id);
     if (!allowed) {
@@ -254,16 +299,6 @@ bot.on('message', async (ctx, next) => {
     await ctx.reply(`تم إلغاء الكتم عن ${targetName}.`, {
       reply_to_message_id: ctx.message.message_id,
     });
-    return;
-  }
-
-  // 5) حذف أي رسالة يرسلها مستخدم مكتوم فوراً
-  if (isGroup && isUserMuted(chat.id, from.id)) {
-    try {
-      await ctx.deleteMessage(ctx.message.message_id);
-    } catch {
-      // تأكد من تفعيل صلاحية حذف الرسائل للبوت
-    }
     return;
   }
 
